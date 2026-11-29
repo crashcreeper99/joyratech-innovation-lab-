@@ -1,0 +1,194 @@
+import os
+import struct
+import numpy as np
+
+os.makedirs("generated", exist_ok=True)
+
+def build_top_shell_stl(filename):
+    # 138mm youth-ergonomic DualShock-style Top Faceplate
+    # Bounding box: X in [-69, 69] (138mm), Y in [-46, 46] (92mm), Z in [0, 18]
+    # Uses a high-resolution signed-distance / heightmap + solid wall shell mesh so Tinkercad imports a clean watertight solid.
+    nx, ny = 276, 184  # 0.5mm grid resolution
+    xs = np.linspace(-69.0, 69.0, nx)
+    ys = np.linspace(-46.0, 46.0, ny)
+    X, Y = np.meshgrid(xs, ys)
+
+    # Ergonomic DualShock silhouette SDF (negative inside, positive outside)
+    # Center body ellipse + left/right palm grips
+    def sd_capsule(px, py, ax, ay, bx, by, r):
+        pax, pay = px - ax, py - ay
+        bax, bay = bx - ax, by - ay
+        h = np.clip((pax * bax + pay * bay) / (bax * bax + bay * bay), 0.0, 1.0)
+        return np.hypot(pax - bax * h, pay - bay * h) - r
+
+    # Main center bridge
+    d_body = sd_capsule(X, Y, -36.0, 14.0, 36.0, 14.0, 28.0)
+    # Left & right circular control islands
+    d_left_island = np.hypot(X + 38.0, Y - 12.0) - 29.0
+    d_right_island = np.hypot(X - 38.0, Y - 12.0) - 29.0
+    # Lower ergonomic grips angled outward
+    d_left_grip = sd_capsule(X, Y, -44.0, 6.0, -54.0, -32.0, 14.5)
+    d_right_grip = sd_capsule(X, Y, 44.0, 6.0, 54.0, -32.0, 14.5)
+
+    # Smooth union of all outer lobes
+    def smin(a, b, k=6.0):
+        h = np.clip(0.5 + 0.5 * (b - a) / k, 0.0, 1.0)
+        return a * h + b * (1.0 - h) - k * h * (1.0 - h)
+
+    sdf_outer = smin(d_body, d_left_island, 7.0)
+    sdf_outer = smin(sdf_outer, d_right_island, 7.0)
+    sdf_outer = smin(sdf_outer, d_left_grip, 8.0)
+    sdf_outer = smin(sdf_outer, d_right_grip, 8.0)
+
+    # Cutouts (positive inside cutout so we subtract them from solid mask)
+    # 1. Dual analog thumbstick rings (19.5mm diameter -> r = 9.75mm) at (-20, -4) and (20, -4)
+    c_stick_l = 9.75 - np.hypot(X + 20.0, Y + 4.0)
+    c_stick_r = 9.75 - np.hypot(X - 20.0, Y + 4.0)
+
+    # 2. D-pad cross at (-42, 14): 22mm x 7.6mm arms
+    c_dpad_h = np.minimum(11.0 - np.abs(X + 42.0), 3.8 - np.abs(Y - 14.0))
+    c_dpad_v = np.minimum(3.8 - np.abs(X + 42.0), 11.0 - np.abs(Y - 14.0))
+    c_dpad = np.maximum(c_dpad_h, c_dpad_v)
+
+    # 3. 4 ABXY button bores (8.4mm diameter -> r = 4.2mm) centered at (42, 14) with 9.5mm offset
+    c_btn_n = 4.2 - np.hypot(X - 42.0, Y - 23.5)
+    c_btn_s = 4.2 - np.hypot(X - 42.0, Y - 4.5)
+    c_btn_w = 4.2 - np.hypot(X - 32.5, Y - 14.0)
+    c_btn_e = 4.2 - np.hypot(X - 51.5, Y - 14.0)
+    c_abxy = np.maximum(np.maximum(c_btn_n, c_btn_s), np.maximum(c_btn_w, c_btn_e))
+
+    # 4. Center touchpad slot (34mm x 17mm) at (0, 24)
+    c_touch = np.minimum(17.0 - np.abs(X), 8.5 - np.abs(Y - 24.0))
+
+    # 5. Share (-22, 26), Options (22, 26), Home (0, 6)
+    c_share = np.minimum(2.2 - np.abs(X + 22.0), 3.6 - np.abs(Y - 26.0))
+    c_opts = np.minimum(2.2 - np.abs(X - 22.0), 3.6 - np.abs(Y - 26.0))
+    c_home = 3.5 - np.hypot(X, Y - 6.0)
+
+    # 6. 4 corner M3 through-holes (3.2mm dia -> r = 1.6mm)
+    m3_coords = [(-56.0, 12.0), (56.0, 12.0), (-48.0, -24.0), (48.0, -24.0)]
+    c_m3 = np.full_like(X, -10.0)
+    for mx, my in m3_coords:
+        c_m3 = np.maximum(c_m3, 1.6 - np.hypot(X - mx, Y - my))
+
+    cutouts = np.maximum.reduce([c_stick_l, c_stick_r, c_dpad, c_abxy, c_touch, c_share, c_opts, c_home, c_m3])
+
+    # Top height profile: flat perimeter lip at Z=12mm, gently domed top face up to Z=16mm
+    doming = np.clip(-sdf_outer / 20.0, 0.0, 1.0)
+    z_top = 12.0 + 3.5 * np.sin(0.5 * np.pi * doming)
+    # Recess touchpad slightly
+    z_top = np.where(c_touch > -1.5, 13.0, z_top)
+
+    # Bottom cavity: perimeter skirt wall thickness = 2.4mm, ceiling thickness = 2.2mm
+    wall_t = 2.4
+    roof_t = 2.2
+    in_cavity = (sdf_outer < -wall_t)
+    # Keep solid boss pillars around M3 holes down to Z = 2.0mm
+    for mx, my in m3_coords:
+        in_cavity = in_cavity & (np.hypot(X - mx, Y - my) > 4.0)
+
+    z_bot = np.where(in_cavity, z_top - roof_t, 0.0)
+
+    # Top USB-C port notch (10mm wide x 4.5mm high) on top wall (Y > 36)
+    usb_notch = (np.abs(X) < 5.0) & (Y > 35.0)
+    z_bot = np.where(usb_notch, np.maximum(z_bot, 5.5), z_bot)
+
+    # L1 / R1 shoulder cutouts at X in [-48, -28] and [28, 48], Y > 33
+    shoulder_notch = ((np.abs(X) > 28.0) & (np.abs(X) < 48.0)) & (Y > 33.0)
+    z_bot = np.where(shoulder_notch, np.maximum(z_bot, 6.5), z_bot)
+
+    solid = (sdf_outer <= 0.0) & (cutouts <= 0.0) & (z_top > z_bot + 0.2)
+
+    # Build watertight voxel-column prism mesh directly into binary STL
+    dx = xs[1] - xs[0]
+    dy = ys[1] - ys[0]
+
+    triangles = []
+
+    def add_quad(p0, p1, p2, p3):
+        # Compute normal for (p0, p1, p2)
+        ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+        vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+        nx_v = uy * vz - uz * vy
+        ny_v = uz * vx - ux * vz
+        nz_v = ux * vy - uy * vx
+        norm = (nx_v*nx_v + ny_v*ny_v + nz_v*nz_v) ** 0.5
+        if norm > 1e-9:
+            nx_v /= norm
+            ny_v /= norm
+            nz_v /= norm
+        triangles.append((nx_v, ny_v, nz_v, p0, p1, p2))
+        triangles.append((nx_v, ny_v, nz_v, p0, p2, p3))
+
+    for j in range(ny):
+        y0 = ys[j] - 0.5 * dy
+        y1 = ys[j] + 0.5 * dy
+        for i in range(nx):
+            if not solid[j, i]:
+                continue
+            x0 = xs[i] - 0.5 * dx
+            x1 = xs[i] + 0.5 * dx
+            zb = float(z_bot[j, i])
+            zt = float(z_top[j, i])
+
+            # Top (+Z) and Bottom (-Z) faces
+            add_quad((x0, y0, zt), (x1, y0, zt), (x1, y1, zt), (x0, y1, zt))
+            add_quad((x0, y1, zb), (x1, y1, zb), (x1, y0, zb), (x0, y0, zb))
+
+            # Left (-X)
+            if i == 0 or not solid[j, i - 1]:
+                add_quad((x0, y1, zb), (x0, y0, zb), (x0, y0, zt), (x0, y1, zt))
+            else:
+                nzb, nzt = float(z_bot[j, i - 1]), float(z_top[j, i - 1])
+                if zb < nzb:
+                    add_quad((x0, y1, zb), (x0, y0, zb), (x0, y0, min(zt, nzb)), (x0, y1, min(zt, nzb)))
+                if zt > nzt:
+                    add_quad((x0, y1, max(zb, nzt)), (x0, y0, max(zb, nzt)), (x0, y0, zt), (x0, y1, zt))
+
+            # Right (+X)
+            if i == nx - 1 or not solid[j, i + 1]:
+                add_quad((x1, y0, zb), (x1, y1, zb), (x1, y1, zt), (x1, y0, zt))
+            else:
+                nzb, nzt = float(z_bot[j, i + 1]), float(z_top[j, i + 1])
+                if zb < nzb:
+                    add_quad((x1, y0, zb), (x1, y1, zb), (x1, y1, min(zt, nzb)), (x1, y0, min(zt, nzb)))
+                if zt > nzt:
+                    add_quad((x1, y0, max(zb, nzt)), (x1, y1, max(zb, nzt)), (x1, y1, zt), (x1, y0, zt))
+
+            # Front (-Y)
+            if j == 0 or not solid[j - 1, i]:
+                add_quad((x0, y0, zb), (x1, y0, zb), (x1, y0, zt), (x0, y0, zt))
+            else:
+                nzb, nzt = float(z_bot[j - 1, i]), float(z_top[j - 1, i])
+                if zb < nzb:
+                    add_quad((x0, y0, zb), (x1, y0, zb), (x1, y0, min(zt, nzb)), (x0, y0, min(zt, nzb)))
+                if zt > nzt:
+                    add_quad((x0, y0, max(zb, nzt)), (x1, y0, max(zb, nzt)), (x1, y0, zt), (x0, y0, zt))
+
+            # Back (+Y)
+            if j == ny - 1 or not solid[j + 1, i]:
+                add_quad((x1, y1, zb), (x0, y1, zb), (x0, y1, zt), (x1, y1, zt))
+            else:
+                nzb, nzt = float(z_bot[j + 1, i]), float(z_top[j + 1, i])
+                if zb < nzb:
+                    add_quad((x1, y1, zb), (x0, y1, zb), (x0, y1, min(zt, nzb)), (x1, y1, min(zt, nzb)))
+                if zt > nzt:
+                    add_quad((x1, y1, max(zb, nzt)), (x0, y1, max(zb, nzt)), (x0, y1, zt), (x1, y1, zt))
+
+    with open(filename, "wb") as f:
+        header = b"Joyratech Custom Controller Part 1 Top Shell 138mm"
+        header = header.ljust(80, b"\x00")
+        f.write(header)
+        f.write(struct.pack("<I", len(triangles)))
+        for nx_v, ny_v, nz_v, p0, p1, p2 in triangles:
+            f.write(struct.pack(
+                "<12fH",
+                nx_v, ny_v, nz_v,
+                p0[0], p0[1], p0[2],
+                p1[0], p1[1], p1[2],
+                p2[0], p2[1], p2[2],
+                0
+            ))
+
+build_top_shell_stl("generated/joyratech_ctrl_1_top_shell_tinkercad.stl")
+print("Done:", os.path.getsize("generated/joyratech_ctrl_1_top_shell_tinkercad.stl"))
