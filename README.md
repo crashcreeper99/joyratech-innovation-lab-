@@ -4,6 +4,20 @@ Joyratech's development lab for turning original ideas into working prototypes t
 
 > **Current stage:** early research and prototyping. The projects in this repository are works in progress, not finished products.
 
+## Start here
+
+| Area | Where to go |
+|---|---|
+| First flagship | [Appraisal Vision launch kit](launch-kit/README.md) — local inspection/reporting prototype |
+| Portfolio website | [Static portfolio source](launch-kit/site/index.html) — not deployed yet |
+| Engineering archive | [Embedded Learning](https://github.com/crashcreeper99/Embedded-learning) — fundamentals and demonstrations |
+| Systems engineering | [Engineering Systems Lab](https://github.com/crashcreeper99/Engineering-Systems-Lab-) — robotics, FreeRTOS, PCB and power planning |
+| Controller CAD and modding | [Design asset catalog](docs/CAD_CATALOG.md) — preserved source and iterations |
+| Launch and income | [Launch playbook](launch-kit/docs/LAUNCH_PLAYBOOK.md) — proof gates and customer discovery |
+| Project standards | [Project template](docs/PROJECT_TEMPLATE.md) and [build log](docs/BUILD_LOG_TEMPLATE.md) |
+
+Appraisal Vision is the current first flagship priority. Other ideas remain separate research tracks. Public work should show evidence rather than imply that experimental systems are validated commercial products.
+
 ## Mission
 
 Joyratech exists to bring joy by turning useful ideas into reality. This repository documents the engineering process: defining real problems, learning from potential users, testing assumptions, building prototypes, recording failures, and improving each design.

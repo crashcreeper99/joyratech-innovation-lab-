@@ -1,7 +1,15 @@
-name: Launch kit tests
-on: [push, pull_request]
+name: Appraisal Vision core tests
+on:
+  push:
+    paths:
+      - 'launch-kit/**'
+      - '.github/workflows/launch-kit-ci.yml'
+  pull_request:
+    paths:
+      - 'launch-kit/**'
+      - '.github/workflows/launch-kit-ci.yml'
 jobs:
-  test:
+  core-tests:
     runs-on: ubuntu-latest
     defaults:
       run:
